@@ -1,4 +1,9 @@
-import { NotFoundError, SourceBlockedError, SourceUnavailableError } from '../../errors';
+import {
+  NotFoundError,
+  SourceBlockedError,
+  SourceOutageError,
+  SourceUnavailableError,
+} from '../../errors';
 
 /**
  * Ported from apps/api/src/parsers-client/antibot-detection.ts. In the old sidecar
@@ -87,5 +92,9 @@ export const classifyResponse = (
   }
   const pageTitle = extractPageTitle(bodySample);
   const suffix = pageTitle ? ` (${pageTitle})` : '';
-  return new SourceUnavailableError(`Upstream HTTP ${statusCode} at ${url}${suffix}`, sourceId);
+  const message = `Upstream HTTP ${statusCode} at ${url}${suffix}`;
+  if ([502, 503, 504].includes(statusCode)) {
+    return new SourceOutageError(message, sourceId);
+  }
+  return new SourceUnavailableError(message, sourceId);
 };

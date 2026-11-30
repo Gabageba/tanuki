@@ -29,9 +29,9 @@ import { toAbsoluteUrl, toRelativeUrl } from '../../core/html/urls';
 import { attrOrNull, textOrNull, absUrl } from '../../core/html/selectors';
 import { parseGroupleDate } from '../../core/text/dates';
 import { nullIfEmpty } from '../../core/text/strings';
-import { ParseError } from '../../errors';
+import { ParseError, SourceOutageError } from '../../errors';
 import { FILTER_GROUP } from '../../core/filters/group';
-import { catalogEntryFor } from '../catalog';
+import { catalogEntryFor, SOURCE_ID } from '../catalog';
 import type { ChanConfig } from './config';
 
 /**
@@ -392,6 +392,15 @@ const buildListUrl = (
 export const createChanParser = (cfg: ChanConfig, ctx: ParserContext): Parser => {
   const domain = ctx.domain;
 
+  const getHtml = async (url: string) => {
+    const doc = await ctx.http.getHtml(url);
+    // HENCHAN has served its maintenance message with HTTP 200.
+    if (cfg.id === SOURCE_ID.HENCHAN && doc.$('body').text().trim() === 'technical maintenance.') {
+      throw new SourceOutageError(`Maintenance response from ${doc.baseUrl}`, cfg.id);
+    }
+    return doc;
+  };
+
   const parseMangaRow = (
     $row: Cheerio<AnyNode>,
     $: CheerioAPI,
@@ -456,7 +465,7 @@ export const createChanParser = (cfg: ChanConfig, ctx: ParserContext): Parser =>
     filters: FilterSelection[] | undefined,
   ): Promise<RawTitle[]> => {
     const url = buildListUrl(cfg, domain, offset, order, direction, query, filters);
-    const doc = await ctx.http.getHtml(url);
+    const doc = await getHtml(url);
     const root = doc.$('div.main_fon').find('#content').first();
     if (root.length === 0) {
       throw new ParseError(`Cannot find root: ${url}`, cfg.id);
@@ -661,7 +670,7 @@ export const createChanParser = (cfg: ChanConfig, ctx: ParserContext): Parser =>
 
   const getDetails = async (mangaUrl: string): Promise<RawTitle> => {
     const absoluteUrl = new URL(mangaUrl, `https://${domain}/`).toString();
-    const doc = await ctx.http.getHtml(absoluteUrl);
+    const doc = await getHtml(absoluteUrl);
     const root = doc.$('#dle-content').first();
     if (root.length === 0) {
       throw new ParseError(`Cannot find #dle-content: ${absoluteUrl}`, cfg.id);
@@ -739,7 +748,7 @@ export const createChanParser = (cfg: ChanConfig, ctx: ParserContext): Parser =>
 
   const getPages = async (chapterUrl: string): Promise<RawPage[]> => {
     const absoluteUrl = new URL(chapterUrl, `https://${domain}/`).toString();
-    const doc = await ctx.http.getHtml(absoluteUrl);
+    const doc = await getHtml(absoluteUrl);
     const scripts = doc
       .$('script')
       .toArray()

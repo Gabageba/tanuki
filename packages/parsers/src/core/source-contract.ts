@@ -1,8 +1,10 @@
 import type { Parser } from './parser';
 import type { RawTitle } from '../types';
-import { SourceBlockedError } from '../errors';
+import { SourceBlockedError, SourceOutageError } from '../errors';
 
 const LIST_LIMIT = 20;
+
+type ContractFailure = { message: string; cause?: unknown };
 
 /** Что именно не сошлось — попадает в lastError источника и в сообщение упавшего теста. */
 export class SourceContractError extends Error {}
@@ -21,7 +23,7 @@ export const runSourceContract = async (parser: Parser): Promise<void> => {
   try {
     list = await parser.getList({ offset: 0, limit: LIST_LIMIT });
   } catch (error) {
-    throw new SourceContractError(`getList: ${describeError(error)}`);
+    throw new SourceContractError(`getList: ${describeError(error)}`, { cause: error });
   }
   if (list.length === 0) {
     throw new SourceContractError('getList вернул пустой каталог');
@@ -38,35 +40,44 @@ export const runSourceContract = async (parser: Parser): Promise<void> => {
   // тайтл может успеть попасть в каталог раньше, чем сайт реально отдаёт страницы его первой
   // главы — оба случая проходят уже через десяток страниц. Падаем только если ни один элемент
   // страницы каталога не довёл чтение до конца или источник запросил антибот-проверку.
-  // Причину последней неудачи всё равно запоминаем — иначе итоговая ошибка ничего не говорит
-  // о том, что реально сломалось.
-  let lastFailure: string | null = null;
+  // Если чтение не заработало нигде, ошибки разбора важнее временных сбоев источника.
+  let lastFailure: ContractFailure | undefined;
+  let lastOutage: ContractFailure | undefined;
+  const recordFailure = (operation: string, error: unknown) => {
+    const message = `${operation}: ${describeError(error)}`;
+    if (error instanceof SourceBlockedError) {
+      throw new SourceContractError(message, { cause: error });
+    }
+    const failure = { message, cause: error };
+    if (error instanceof SourceOutageError) {
+      lastOutage = failure;
+    } else {
+      lastFailure = failure;
+    }
+  };
+
   for (const candidate of list) {
     let details: RawTitle;
     try {
       details = await parser.getDetails(candidate.url);
     } catch (error) {
-      lastFailure = `getDetails(${candidate.url}): ${describeError(error)}`;
-      if (error instanceof SourceBlockedError) {
-        throw new SourceContractError(lastFailure, { cause: error });
-      }
+      recordFailure(`getDetails(${candidate.url})`, error);
       continue;
     }
     if (!details.chapters || details.chapters.length === 0) {
       continue;
     }
 
+    const chapter = details.chapters[0]!;
     let pages;
     try {
-      pages = await parser.getPages(details.chapters[0]!.url);
+      pages = await parser.getPages(chapter.url);
     } catch (error) {
-      lastFailure = `getPages(${details.chapters[0]!.url}): ${describeError(error)}`;
-      if (error instanceof SourceBlockedError) {
-        throw new SourceContractError(lastFailure, { cause: error });
-      }
+      recordFailure(`getPages(${chapter.url})`, error);
       continue;
     }
     if (pages.length === 0) {
+      lastFailure = { message: `getPages(${chapter.url}) вернул пустой список` };
       continue;
     }
     const relative = pages.find((page) => !/^https?:\/\//.test(page.url));
@@ -75,11 +86,11 @@ export const runSourceContract = async (parser: Parser): Promise<void> => {
     }
     return;
   }
-  throw new SourceContractError(
-    lastFailure === null
-      ? 'ни для одного тайтла на странице каталога не удалось прочитать страницы'
-      : `ни для одного тайтла на странице каталога не удалось прочитать страницы; последняя причина — ${lastFailure}`,
-  );
+  const failure = lastFailure ?? lastOutage;
+  const summary = 'ни для одного тайтла на странице каталога не удалось прочитать страницы';
+  throw new SourceContractError(failure ? `${summary}; причина — ${failure.message}` : summary, {
+    cause: failure?.cause,
+  });
 };
 
 const describeError = (error: unknown): string =>
