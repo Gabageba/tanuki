@@ -7,8 +7,10 @@ import {
   SORT_DIRECTION,
   SORT_ORDER,
 } from '@tanuki/contracts';
+import { runSourceContract } from '../src/core/source-contract';
+import { ParseError, SourceOutageError } from '../src/errors';
 import { CHAN_FILTER_GROUP, createChanParser } from '../src/sources/chan/engine';
-import type { ChanConfig } from '../src/sources/chan/config';
+import { CHAN_CONFIGS, type ChanConfig } from '../src/sources/chan/config';
 import { SOURCE_ID } from '../src/sources/catalog';
 import type { ParserContext } from '../src/core/parser';
 import { FakeHttpClient } from './support/fake-http';
@@ -321,6 +323,53 @@ describe('Chan parser sort routing', () => {
     expect(url.searchParams.get('n')).toBe('favdesc');
     expect(url.searchParams.has('sort')).toBe(false);
   });
+});
+
+describe('Henchan source contract', () => {
+  const HENCHAN_CONFIG = CHAN_CONFIGS.find(({ id }) => id === SOURCE_ID.HENCHAN)!;
+
+  it.each([
+    ['technical maintenance.', SourceOutageError],
+    ['<html><body>technical maintenance.</body></html>', SourceOutageError],
+    ['<html><body>Unexpected layout</body></html>', ParseError],
+  ])('classifies the HTTP 200 catalog response %s', async (body, errorType) => {
+    const http = new FakeHttpClient();
+    http.register((url) => url.includes('/manga/newest'), { status: 200, body });
+    const parser = createChanParser(HENCHAN_CONFIG, makeContext(http));
+
+    await expect(runSourceContract(parser)).rejects.toMatchObject({
+      cause: expect.any(errorType),
+    });
+  });
+
+  it.each([
+    [200, PAGES_HTML, null],
+    [502, 'Bad Gateway', SourceOutageError],
+    [200, '<html><body>Unexpected reader layout</body></html>', ParseError],
+  ])(
+    'evaluates a reader response (HTTP %i) alongside a gateway outage',
+    async (status, body, errorType) => {
+      const http = new FakeHttpClient();
+      http.register((url) => url.includes('/manga/newest'), {
+        status: 200,
+        body: `<div class="main_fon"><div id="content">
+        <div class="content_row"><div class="manga_row1"><h2><a href="/manga/1.html">First</a></h2></div></div>
+        <div class="content_row"><div class="manga_row1"><h2><a href="/manga/2.html">Second</a></h2></div></div>
+      </div></div>`,
+      });
+      http.register((url) => url.includes('/manga/'), { status: 200, body: DETAILS_HTML });
+      http.register((url) => url.endsWith('/online/1.html'), { status, body });
+      http.register((url) => url.endsWith('/online/2.html'), { status: 502, body: 'Bad Gateway' });
+      const parser = createChanParser(HENCHAN_CONFIG, makeContext(http));
+
+      const contract = runSourceContract(parser);
+      if (errorType) {
+        await expect(contract).rejects.toMatchObject({ cause: expect.any(errorType) });
+      } else {
+        await expect(contract).resolves.toBeUndefined();
+      }
+    },
+  );
 });
 
 describe('Chan parser filters', () => {
