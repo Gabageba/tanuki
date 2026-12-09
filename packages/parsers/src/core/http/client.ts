@@ -5,7 +5,7 @@ import { currentSourceAccount } from '../source-accounts';
 import { decodeBytes, parseHtml, type Doc } from '../html/dom';
 import { decompress } from './decompress';
 import { classifyResponse } from './classify';
-import { SourceUnavailableError } from '../../errors';
+import { SourceOutageError, SourceUnavailableError } from '../../errors';
 
 export type HttpMethod = 'GET' | 'POST' | 'HEAD';
 export type HttpHeaders = Record<string, string | string[] | undefined>;
@@ -71,6 +71,25 @@ const RESPONSE_SAMPLE_BYTES = 4096;
  * safe; a request that still fails after these retries is treated as a real outage.
  */
 const CONNECTION_RETRY_DELAYS_MS = [300, 900];
+const TRANSPORT_OUTAGE_CODES = new Set([
+  'EAI_AGAIN',
+  'ECONNREFUSED',
+  'ECONNRESET',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+  'ENOTFOUND',
+  'EPIPE',
+  'ETIMEDOUT',
+  'UND_ERR_BODY_TIMEOUT',
+  'UND_ERR_CONNECT_TIMEOUT',
+  'UND_ERR_HEADERS_TIMEOUT',
+  'UND_ERR_SOCKET',
+]);
+
+const isTransportOutage = (error: unknown): error is Error => {
+  const code = error instanceof Error && 'code' in error ? error.code : undefined;
+  return typeof code === 'string' && TRANSPORT_OUTAGE_CODES.has(code);
+};
 
 export type HttpClientOptions = {
   sourceId: string;
@@ -210,10 +229,11 @@ export class HttpClientImpl implements HttpClient {
         break;
       } catch (err) {
         if (attempt >= CONNECTION_RETRY_DELAYS_MS.length) {
-          throw new SourceUnavailableError(
-            `Connection failed: ${err instanceof Error ? err.message : String(err)} (${req.url})`,
-            this.opts.sourceId,
-          );
+          const message = `Connection failed: ${err instanceof Error ? err.message : String(err)} (${req.url})`;
+          if (isTransportOutage(err)) {
+            throw new SourceOutageError(message, this.opts.sourceId);
+          }
+          throw new SourceUnavailableError(message, this.opts.sourceId);
         }
         await new Promise((resolve) => setTimeout(resolve, CONNECTION_RETRY_DELAYS_MS[attempt]));
       }
@@ -228,7 +248,19 @@ export class HttpClientImpl implements HttpClient {
       if (account?.jar) account.onChange?.();
     }
 
-    const rawBytes = Buffer.from(await response.body.arrayBuffer());
+    let responseBuffer: ArrayBuffer;
+    try {
+      responseBuffer = await response.body.arrayBuffer();
+    } catch (error) {
+      if (isTransportOutage(error)) {
+        throw new SourceOutageError(
+          `Response body interrupted: ${error.message} (${req.url})`,
+          this.opts.sourceId,
+        );
+      }
+      throw error;
+    }
+    const rawBytes = Buffer.from(responseBuffer);
 
     const location = response.headers['location'];
     if (response.statusCode >= 300 && response.statusCode < 400 && location) {

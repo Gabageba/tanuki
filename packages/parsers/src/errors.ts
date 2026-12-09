@@ -36,6 +36,9 @@ export class SourceLoginRequiresSessionError extends SourceTokenExpiredError {}
 /** Connect/DNS/timeout failure, or upstream responded with a server error. */
 export class SourceUnavailableError extends ParserError {}
 
+/** Connection failure, gateway/service outage, or a confirmed maintenance response. */
+export class SourceOutageError extends SourceUnavailableError {}
+
 /** Upstream responded with an antibot/challenge page instead of real content. */
 export class SourceBlockedError extends ParserError {}
 
