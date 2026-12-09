@@ -8,6 +8,8 @@ import {
   readFileSync,
   readdirSync,
   existsSync,
+  realpathSync,
+  symlinkSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -16,7 +18,7 @@ import { createHash } from 'node:crypto';
 
 const SCRIPT = resolve(import.meta.dirname, 'tanuki.sh');
 const setup = () => {
-  const root = mkdtempSync(join(tmpdir(), 'tanuki-cli-'));
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'tanuki-cli-')));
   const bin = join(root, 'bin');
   mkdirSync(bin);
   copyFileSync(SCRIPT, join(root, 'tanuki'));
@@ -36,6 +38,7 @@ case "$*" in
 esac
 printf '%s\\n' "$*" >> "$TEST_ROOT/docker.calls"
 case "$*" in
+ *'config --quiet') [[ \${TEST_COMPOSE_CONFIG_FAIL:-0} != 1 ]] || exit 1;;
  *pg_database_size*) echo 4096;;
  *pg_dump*) [[ \${TEST_DUMP_FAIL:-0} != 1 ]] || exit 1; echo 'fake SQL dump';;
  *preflight.js*) [[ \${TEST_SMTP_FAIL:-0} != 1 ]] || exit 1;;
@@ -80,13 +83,13 @@ const baseline = (root) => {
   writeFileSync(join(root, 'api.env'), 'SMTP_PASSWORD=keep-$`literal`-secret\n');
   writeFileSync(join(root, 'docker-compose.yml'), 'services: {}\n');
 };
-const release = (root) => {
+const release = (root, cli = readFileSync(SCRIPT, 'utf8')) => {
   const dir = join(root, 'release');
   mkdirSync(dir);
   const files = {
     'docker-compose.yml': 'services: {}\n',
     'release.env': `CONFIG_SCHEMA=1\nTANUKI_VERSION=v0.0.2\nAPI_IMAGE=ghcr.io/fixture/api@sha256:${'a'.repeat(64)}\nWEB_IMAGE=ghcr.io/fixture/web@sha256:${'b'.repeat(64)}\n`,
-    tanuki: readFileSync(SCRIPT, 'utf8'),
+    tanuki: cli,
   };
   for (const [name, value] of Object.entries(files)) writeFileSync(join(dir, name), value);
   writeFileSync(
@@ -157,6 +160,50 @@ test('unavailable registry and insufficient space fail before downtime or config
     assert.equal(existsSync(join(root, 'docker.calls')), false);
     assert.equal(existsSync(join(root, 'operation.state')), false);
   }
+});
+
+test('update uses the local override before and after the release switch', () => {
+  for (const cli of [undefined, '#!/bin/bash\nexit 99\n']) {
+    const { root, env, run } = setup();
+    baseline(root);
+    release(root, cli);
+    env.TEST_MIGRATION_CODE = '0';
+    const override = join(root, 'docker-compose.override.yml');
+    const contents = 'services:\n  api:\n    extra_hosts:\n      fixture.example: 192.0.2.1\n';
+    writeFileSync(join(root, 'local-compose.yml'), contents);
+    symlinkSync('local-compose.yml', override);
+
+    const updated = run('update', 'v0.0.2');
+    assert.equal(updated.status, 0, updated.stderr);
+    assert.match(readFileSync(join(root, '.env'), 'utf8'), /TANUKI_VERSION=v0.0.2/);
+    assert.equal(readFileSync(override, 'utf8'), contents);
+    const calls = readFileSync(join(root, 'docker.calls'), 'utf8').trim().split('\n');
+    assert.ok(calls[0].endsWith('config --quiet'));
+    assert.match(
+      calls[0],
+      /\.release\.[^/]+\/compose\.env -f .*\.release\.[^/]+\/docker-compose\.yml/,
+    );
+    assert.ok(calls.some((call) => call.endsWith('stop web api')));
+    assert.ok(calls.some((call) => call.endsWith('--wait-timeout 180 api web')));
+    assert.ok(calls.every((call) => call.includes(`-f ${override} `)));
+    assert.equal(run('status').status, 0);
+    assert.ok(readFileSync(join(root, 'docker.calls'), 'utf8').endsWith(`-f ${override} ps\n`));
+  }
+});
+
+test('update rejects an incompatible override before stopping services', () => {
+  const { root, env, run } = setup();
+  baseline(root);
+  release(root);
+  writeFileSync(join(root, 'docker-compose.override.yml'), 'services: {}\n');
+  env.TEST_COMPOSE_CONFIG_FAIL = '1';
+
+  const failed = run('update', 'v0.0.2');
+  assert.notEqual(failed.status, 0);
+  assert.match(failed.stderr, /Проверьте совместимость docker-compose\.override\.yml/);
+  assert.match(readFileSync(join(root, '.env'), 'utf8'), /TANUKI_VERSION=v0.0.1/);
+  assert.doesNotMatch(readFileSync(join(root, 'docker.calls'), 'utf8'), /stop web api/);
+  assert.equal(existsSync(join(root, 'operation.state')), false);
 });
 
 test('recover completes an interrupted installation without changing secrets or configuration', () => {

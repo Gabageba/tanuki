@@ -4,6 +4,7 @@ set -Eeuo pipefail
 umask 077
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 cd "$ROOT"
+COMPOSE_OVERRIDE="$ROOT/docker-compose.override.yml"
 REPOSITORY=Gabageba/tanuki
 SCHEMA=1
 STAGE=проверка
@@ -27,7 +28,17 @@ put() {
   printf '%s=%s\n' "$key" "$value" >> "$temp"
   mv "$temp" "$file"
 }
-compose() { docker compose --project-directory "$ROOT" --env-file "$ROOT/.env" -f "$ROOT/docker-compose.yml" "$@"; }
+compose_project() {
+  local base=$1 env_file=$2
+  shift 2
+  local -a files=(-f "$base")
+  if [[ -e $COMPOSE_OVERRIDE || -L $COMPOSE_OVERRIDE ]]; then
+    [[ -f $COMPOSE_OVERRIDE ]] || fail 'Проверьте docker-compose.override.yml: нужен обычный файл или ссылка на него.'
+    files+=(-f "$COMPOSE_OVERRIDE")
+  fi
+  docker compose --project-directory "$ROOT" --env-file "$env_file" "${files[@]}" "$@"
+}
+compose() { compose_project "$ROOT/docker-compose.yml" "$ROOT/.env" "$@"; }
 finish() {
   local code=$?
   trap - EXIT INT TERM
@@ -113,12 +124,29 @@ fetch_release() {
   docker pull "$(get API_IMAGE "$target/release.env")" >/dev/null || fail 'Не удалось получить API из registry.'
   docker pull "$(get WEB_IMAGE "$target/release.env")" >/dev/null || fail 'Не удалось получить web из registry.'
 }
+write_release_env() {
+  local target=$1 env_file=$2 key
+  for key in API_IMAGE WEB_IMAGE TANUKI_VERSION CONFIG_SCHEMA; do
+    put "$key" "$(get "$key" "$target/release.env")" "$env_file"
+  done
+}
 apply_release() {
-  local target=$1 key
+  local target=$1
   cp "$target/docker-compose.yml" docker-compose.yml
-  for key in API_IMAGE WEB_IMAGE TANUKI_VERSION CONFIG_SCHEMA; do put "$key" "$(get "$key" "$target/release.env")"; done
+  write_release_env "$target" "$ROOT/.env"
   cp "$target/release.env" release.env
-  # Keep the CLI version paired with its configuration on success.
+}
+install_cli() {
+  local candidate=$1 temp
+  # Older bundles with the same configuration schema must not drop a local override on the next run.
+  if [[ -f $COMPOSE_OVERRIDE ]] && ! grep -Fxq 'COMPOSE_OVERRIDE="$ROOT/docker-compose.override.yml"' "$candidate"; then
+    printf 'Сохранён текущий CLI с поддержкой docker-compose.override.yml.\n'
+    return
+  fi
+  temp=$(mktemp "$ROOT/.tanuki-write.XXXXXX")
+  cp "$candidate" "$temp"
+  chmod 700 "$temp"
+  mv "$temp" "$ROOT/tanuki"
 }
 start() {
   compose up -d --wait postgres valkey
@@ -233,8 +261,7 @@ install() {
   apply_release "$WORK"
   state 'подготовка установки'
   # Atomic replacement also pairs a resumed installation with the selected release's CLI.
-  chmod 700 "$WORK/tanuki"
-  mv "$WORK/tanuki" tanuki
+  install_cli "$WORK/tanuki"
   complete_install
 }
 complete_install() {
@@ -267,6 +294,13 @@ update() {
   space 2097152
   [[ $(get CONFIG_SCHEMA) == "$SCHEMA" ]] || fail 'Сначала обновите конфигурацию по инструкции релиза.'
   local target=$WORK
+  if [[ -e $COMPOSE_OVERRIDE || -L $COMPOSE_OVERRIDE ]]; then
+    STAGE='проверка Compose override'
+    cp .env "$target/compose.env"
+    write_release_env "$target" "$target/compose.env"
+    compose_project "$target/docker-compose.yml" "$target/compose.env" config --quiet ||
+      fail 'Проверьте совместимость docker-compose.override.yml с выбранным релизом.'
+  fi
   # Keep downloaded release outside backup's temporary workspace.
   WORK=
   state 'остановка записи'; STOPPED=1
@@ -278,7 +312,7 @@ update() {
   apply_release "$target"
   state миграции
   start
-  cp "$target/tanuki" tanuki; chmod 700 tanuki
+  install_cli "$target/tanuki"
   STOPPED=0; MIGRATING=0
   rm -f operation.state
   printf 'Обновлено до %s. Готовность проверена. Резервная копия: %s\n' "$version" "$BACKUP_PATH"
@@ -362,7 +396,7 @@ restore() {
   compose run --rm --no-deps -T --entrypoint sh api -c 'find /data/libsocial-tokens -mindepth 1 -delete; tar -xmf - -C /data/libsocial-tokens' < "$WORK/tokens.tar"
   compose run --rm --no-deps -T --entrypoint sh web -c 'find /data -mindepth 1 -delete; tar -xf - -C /data' < "$WORK/caddy.tar"
   start
-  cp "$WORK/config/tanuki" tanuki; chmod 700 tanuki
+  install_cli "$WORK/config/tanuki"
   MIGRATING=0
   rm -f operation.state
   printf 'Инстанс восстановлен. Готовность проверена: %s\n' "$(get APP_URL)"
