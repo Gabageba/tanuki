@@ -101,9 +101,9 @@ export const readInukoSsr = (html: string, sourceId: string) => {
         return fail();
     }
   };
-  return <T>(field: string): T => {
+  return <T>(field: string, fallback?: T): T => {
     const node = fields.get(field);
-    if (!node) return fail();
+    if (!node) return fallback === undefined ? fail() : fallback;
     return read(node) as T;
   };
 };

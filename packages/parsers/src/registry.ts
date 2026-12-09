@@ -660,12 +660,11 @@ export const createRegistry = (opts: RegistryOptions): ParsersRegistry => {
       }
       const session = parseInukoSessionValue(value);
       if (!session) return null;
-      const memberIds = SOURCE_IDS.filter((id) => SOURCE_CATALOG[id].authFamily === family);
       // Ошибка сети пробрасывается, только если не ответил ни один сайт: гость на доступном
       // сайте — это неподошедшая cookie, а не недоступный источник.
       let lastError: unknown = null;
       let isAnswered = false;
-      for (const sourceId of memberIds) {
+      for (const { id: sourceId } of INUKO_CONFIGS) {
         const domain = SOURCES[sourceId].domains[0];
         const jar = await createInukoSessionJar(domain, session);
         const http = createHttpClient({

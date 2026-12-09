@@ -371,7 +371,7 @@ export const SOURCE_CATALOG = {
     color: '#D22A4B',
     authFamily: SOURCE_AUTH_FAMILY.INUKO,
     loginRequirement: SOURCE_LOGIN_REQUIREMENT.OPTIONAL,
-    loginBenefits: [],
+    loginBenefits: [SOURCE_LOGIN_BENEFIT.MEMBER_CHAPTERS],
   },
   hentaichan_cc: {
     title: 'HentaiChan',

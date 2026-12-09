@@ -21,6 +21,7 @@ import {
 import { runWithSourceAccounts } from '../src/core/source-accounts';
 import { HttpClientImpl } from '../src/core/http/client';
 import { runSourceContract } from '../src/core/source-contract';
+import { createRegistry } from '../src/registry';
 import { ParseError, SourceAuthRequiredError, SourceBlockedError } from '../src/errors';
 import { readInukoSsr } from '../src/sources/inuko/ssr';
 import { generateUid } from '../src/core/uid';
@@ -258,6 +259,18 @@ describe('Inuko retired reading API', () => {
     expect(pages).toHaveLength(2);
     expect(pages[0]!.url).toMatch(/^https:\/\/static\.inuko\.me\/chapters\//);
     expect(pages[0]!.source).toBe(config.id);
+  });
+
+  it('distinguishes the PureManga guest login screen from missing chapter data', async () => {
+    const http = new FakeHttpClient();
+    const CHAPTER_URL = `${SSR_MANGA_ID}/${SSR_CHAPTER_ID}`;
+    http.register((url) => url === `https://${PUREMANGA_DOMAIN}/content/${CHAPTER_URL}`, {
+      status: 200,
+      body: '<script>($R=>$R[0]={l:$R[1]={requiresAuth:!0,book:$R[2]={}}})($R["tsr"])</script>',
+    });
+    const parser = createInukoParser(PUREMANGA_CONFIG, makeContext(http, PUREMANGA_DOMAIN));
+
+    await expect(parser.getPages(CHAPTER_URL)).rejects.toThrow(SourceAuthRequiredError);
   });
 
   it.each([
@@ -907,6 +920,32 @@ const t1=m().handler(f("${MARKS_HASH}")),Go=e=>T({queryKey:["bookmarks",{bookId:
 });
 
 describe('Inuko session', () => {
+  it.each([
+    [true, PUREMANGA_DOMAIN],
+    [false, DOMAIN],
+  ])('links to %s availability on PureManga using %s', async (pureMangaAcceptsSession, domain) => {
+    const http = new FakeHttpClient();
+    const VIEWER =
+      'currentUser:$R[29]={id:"752215b2-799e-4dc8-87ed-e58993c34e8f",username:"Reader"}';
+    http.register((url) => url === `https://${PUREMANGA_DOMAIN}/faq`, {
+      status: 200,
+      body: pureMangaAcceptsSession ? VIEWER : 'currentUser:null',
+    });
+    http.register((url) => url === `https://${DOMAIN}/faq`, { status: 200, body: VIEWER });
+    const registry = createRegistry({
+      sourceIds: [],
+      credentials: {},
+      logger: makeContext(http).logger,
+      createHttpClient: () => http,
+    });
+
+    const linked = await registry.linkSession(SOURCE_AUTH_FAMILY.INUKO, 'test-session');
+
+    expect(await linked?.jar.getCookieString(`https://${domain}/`)).toBe(
+      '__otaku_session=test-session',
+    );
+  });
+
   it('takes the bare value, the name=value pair or a whole Cookie header', () => {
     expect(parseInukoSessionValue('  NrHoLrFoQijL5sH3  ')).toBe('NrHoLrFoQijL5sH3');
     expect(parseInukoSessionValue('__otaku_session=NrHoLrFoQijL5sH3')).toBe('NrHoLrFoQijL5sH3');

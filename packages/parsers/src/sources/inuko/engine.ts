@@ -939,16 +939,21 @@ export const createInukoParser = (config: InukoConfig, ctx: ParserContext): Pars
     };
   };
 
-  const getPages = async (chapterId: string): Promise<RawPage[]> => {
+  const fetchChapter = async (chapterId: string): Promise<{ pages: PageJson[] }> => {
     const parts = chapterId.split('/');
-    const json =
-      parts.length === 2
-        ? (await fetchSsr(`/content/${parts.map(encodeURIComponent).join('/')}`))<{
-            pages: PageJson[];
-          }>('initialChapter')
-        : await ctx.http.getJson<{ pages: PageJson[] }>(
-            apiUrl(`/v2/chapters/${chapterId}`).toString(),
-          );
+    if (parts.length !== 2) {
+      return ctx.http.getJson(apiUrl(`/v2/chapters/${chapterId}`).toString());
+    }
+
+    const read = await fetchSsr(`/content/${parts.map(encodeURIComponent).join('/')}`);
+    if (read<boolean>('requiresAuth', false) === true) {
+      throw new SourceAuthRequiredError(`${SOURCE_ID}: chapter requires login`, SOURCE_ID);
+    }
+    return read('initialChapter');
+  };
+
+  const getPages = async (chapterId: string): Promise<RawPage[]> => {
+    const json = await fetchChapter(chapterId);
     return json.pages.map((jo) => ({
       id: generateUid(SOURCE_ID, jo.id),
       url: jo.image,

@@ -1,6 +1,8 @@
 import { Inject, Injectable } from '@nestjs/common';
 import {
+  SOURCE_AUTH_FAMILY,
   SOURCE_STATUS_REASON,
+  catalogEntryFor,
   type ResolvedSearchFilters,
   type SearchFilterCriteria,
 } from '@tanuki/contracts';
@@ -276,14 +278,18 @@ export class ParsersClientService {
     options?: { isPaid?: boolean },
   ): Promise<CachedResult<{ items: RawPage[] }>> {
     const fetch = async (parser: Parser) => ({ items: await parser.getPages(chapterUrl) });
-    if (options?.isPaid || sourceId === 'remanga') {
-      const scope = await this.sourceAccess.resolveScope(sourceId);
+    const canHaveAccountPages =
+      sourceId === SOURCE_ID.REMANGA ||
+      catalogEntryFor(sourceId).authFamily === SOURCE_AUTH_FAMILY.INUKO;
+    const readingScope = this.sourceAccess.resolveScope(sourceId, { forReading: true });
+    if (options?.isPaid || canHaveAccountPages) {
+      const scope = await readingScope;
       if (options?.isPaid || hasSourceAccount(scope)) {
         return { data: await this.guardedFetch(sourceId, fetch, scope), stale: false };
       }
     }
     const key = cacheKey('pages', sourceId, chapterUrl);
-    return this.fetchCached(key, CACHE_TTL.pages, sourceId, fetch);
+    return this.fetchCached(key, CACHE_TTL.pages, sourceId, fetch, { resolvedScope: readingScope });
   }
 
   /**
@@ -309,15 +315,15 @@ export class ParsersClientService {
     ttl: CacheTtlSpec,
     sourceId: string,
     doFetch: (parser: Parser) => Promise<T>,
-    options?: { force?: boolean },
+    options?: { force?: boolean; resolvedScope?: Promise<SourceAccountScope | undefined> },
   ): Promise<CachedResult<T>> {
     // До кеша: закрытый для зрителя источник не читается и из общего кеша.
-    const scope = await this.sourceAccess.resolveScope(sourceId);
+    const scope = await (options?.resolvedScope ?? this.sourceAccess.resolveScope(sourceId));
     const result = await this.cache.getOrSet(
       key,
       ttl,
       () => this.guardedFetch(sourceId, doFetch, scope),
-      options,
+      { force: options?.force },
     );
     return { data: result.value, stale: result.stale, fetchedAt: result.fetchedAt };
   }

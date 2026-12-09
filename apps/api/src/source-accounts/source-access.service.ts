@@ -13,6 +13,7 @@ import {
 } from '@tanuki/contracts';
 import {
   CookieJar,
+  findInukoSessionDomain,
   type LibSocialTokenState,
   type SourceAccountScope,
   type SourceAccountSession,
@@ -107,10 +108,13 @@ export class SourceAccessService {
    * источник читался бы из общего кеша. По той же причине здесь же отсекается источник 18+,
    * скрытый настройками зрителя.
    */
-  async resolveScope(sourceId: string): Promise<SourceAccountScope | undefined> {
+  async resolveScope(
+    sourceId: string,
+    options?: { forReading?: boolean },
+  ): Promise<SourceAccountScope | undefined> {
     await this.adultContent.assertSourceVisible(sourceId);
 
-    const { authFamily: family, loginRequirement } = catalogEntryFor(sourceId);
+    const { authFamily: family, loginRequirement, domains } = catalogEntryFor(sourceId);
     if (!family) return undefined;
 
     const viewer = getViewer();
@@ -124,6 +128,12 @@ export class SourceAccessService {
 
     const account = await this.loadLive(viewer.userId, family);
     if (account && this.accessOf(account, sourceId) === SOURCE_ACCESS.AVAILABLE) {
+      if (options?.forReading && family === SOURCE_AUTH_FAMILY.INUKO) {
+        const jar = account.session.jar;
+        const domain = jar ? await findInukoSessionDomain(jar) : null;
+        // Закладки доступны на домене сессии, а глава — на домене своего источника.
+        if (domain !== domains[0]) return { [family]: ANONYMOUS_SESSION };
+      }
       return { [family]: account.session };
     }
     if (isRequired) {
