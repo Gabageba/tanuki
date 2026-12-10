@@ -39,8 +39,47 @@ jobs:
         env:
           LIBSOCIAL_MANGALIB_TOKEN: ${{ secrets.LIBSOCIAL_MANGALIB_TOKEN }}
           LIBSOCIAL_HENTAILIB_TOKEN: ${{ secrets.LIBSOCIAL_HENTAILIB_TOKEN }}
-      - run: pnpm --filter @tanuki/parsers test:contract
+      - name: Run contract tests with the LibSocial tunnel
+        shell: bash
+        run: |
+          set -eu
+          : "${LIBSOCIAL_NIGHTLY_SSH_KEY:?Set the LibSocial tunnel key in the parsers-nightly environment}"
+          relay=tanuki-nightly-libsocial@171.22.237.73
+          tunnel_dir=$(mktemp -d "$RUNNER_TEMP/libsocial-ssh.XXXXXX")
+          hosts_added=0
+
+          cleanup() {
+            if (( hosts_added )); then
+              sudo -n sed -i '/# tanuki-nightly-libsocial$/d' /etc/hosts || true
+            fi
+            sudo -n ssh -F /dev/null -S "$tunnel_dir/control" -O exit "$relay" >/dev/null 2>&1 || true
+            rm -rf -- "$tunnel_dir"
+          }
+
+          trap cleanup EXIT
+          trap 'exit 130' INT
+          trap 'exit 143' TERM
+          umask 077
+          printf '%s\n' "$LIBSOCIAL_NIGHTLY_SSH_KEY" > "$tunnel_dir/identity"
+          unset LIBSOCIAL_NIGHTLY_SSH_KEY
+          cat > "$tunnel_dir/known_hosts" <<'HOST'
+          171.22.237.73 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExQJV4n/m8FnKzBnqx3XuMuEH7S9E8rQTlj4UkKUDOh
+          HOST
+          sudo -n ssh -F /dev/null -fMNT -S "$tunnel_dir/control" \
+            -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$tunnel_dir/known_hosts" -o GlobalKnownHostsFile=/dev/null \
+            -o ExitOnForwardFailure=yes -o ConnectTimeout=10 \
+            -o ServerAliveInterval=20 -o ServerAliveCountMax=3 \
+            -i "$tunnel_dir/identity" -L 127.0.0.1:443:api.cdnlibs.org:443 "$relay"
+          rm -- "$tunnel_dir/identity"
+
+          # Keep TLS verification against the real LibSocial hostname and route only this host.
+          hosts_added=1
+          printf '\n127.0.0.1 api.cdnlibs.org # tanuki-nightly-libsocial\n' | sudo -n tee -a /etc/hosts >/dev/null
+          test "$(getent ahostsv4 api.cdnlibs.org | awk '{print $1}' | sort -u)" = 127.0.0.1
+          pnpm --filter @tanuki/parsers test:contract
         env:
+          LIBSOCIAL_NIGHTLY_SSH_KEY: ${{ secrets.LIBSOCIAL_NIGHTLY_SSH_KEY }}
           GROUPLE_USERNAME: ${{ secrets.GROUPLE_USERNAME }}
           GROUPLE_PASSWORD: ${{ secrets.GROUPLE_PASSWORD }}
           ALLHENTAI_USERNAME: ${{ secrets.ALLHENTAI_USERNAME }}
