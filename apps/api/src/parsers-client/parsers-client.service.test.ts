@@ -1,3 +1,6 @@
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { API_ERROR_CODE, SORT_ORDER, SOURCE_AUTH_FAMILY } from '@tanuki/contracts';
 import {
@@ -11,10 +14,13 @@ import {
 } from '@tanuki/parsers';
 import { ParsersClientService } from './parsers-client.service';
 
-const setup = () => {
+const setup = (tokenStoreDir?: string) => {
   const values = new Map<string, unknown>();
   const parser = {
+    info: { domain: 'v1.puremanga.me' },
     getHomeSection: vi.fn(async () => ({ items: [], hasNextPage: false })),
+    getList: vi.fn(),
+    getDetails: vi.fn(),
     getPages: vi.fn(),
   };
   const registry = {
@@ -42,6 +48,7 @@ const setup = () => {
     { recordSuccess: vi.fn() },
     { run: async (_sourceId: string, task: () => Promise<unknown>) => task() },
     sourceAccess,
+    { LIBSOCIAL_TOKEN_STORE_DIR: tokenStoreDir },
   ] as unknown as ConstructorParameters<typeof ParsersClientService>;
   return {
     service: new ParsersClientService(...dependencies),
@@ -116,6 +123,34 @@ describe('ParsersClientService Inuko chapter access', () => {
     expect(sourceAccess.resolveScope).toHaveBeenCalledExactlyOnceWith(SOURCE_ID.PUREMANGA, {
       forReading: true,
     });
+  });
+
+  it('uses the PureManga service session only for the full reading probe', async () => {
+    const tokenStoreDir = await mkdtemp(join(tmpdir(), 'tanuki-puremanga-probe-'));
+    try {
+      const { service, parser } = setup(tokenStoreDir);
+      parser.getList.mockResolvedValue([{ url: 'book', chapters: null }]);
+      parser.getDetails.mockResolvedValue({ chapters: [{ url: CHAPTER_URL }] });
+      parser.getPages.mockImplementation(async () => {
+        const account = currentSourceAccount(SOURCE_AUTH_FAMILY.INUKO);
+        const cookie = await account?.jar?.getCookieString('https://v1.puremanga.me/');
+        if (cookie === '__otaku_session=test-probe-session') return PAGES;
+        throw new SourceAuthRequiredError('Login required', SOURCE_ID.PUREMANGA);
+      });
+
+      await expect(service.probe(SOURCE_ID.PUREMANGA)).resolves.toContain(
+        'puremanga-probe.session is missing',
+      );
+      await writeFile(join(tokenStoreDir, 'puremanga-probe.session'), 'test-probe-session\n', {
+        mode: 0o600,
+      });
+      await expect(service.probe(SOURCE_ID.PUREMANGA)).resolves.toBeNull();
+      await expect(service.getPages(SOURCE_ID.PUREMANGA, CHAPTER_URL)).rejects.toMatchObject({
+        code: API_ERROR_CODE.SOURCE_AUTH_REQUIRED,
+      });
+    } finally {
+      await rm(tokenStoreDir, { recursive: true, force: true });
+    }
   });
 });
 
