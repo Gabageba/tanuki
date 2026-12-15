@@ -1,3 +1,5 @@
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { Inject, Injectable } from '@nestjs/common';
 import {
   SOURCE_AUTH_FAMILY,
@@ -8,7 +10,11 @@ import {
 } from '@tanuki/contracts';
 import {
   SOURCE_ID,
+  SourceAuthRequiredError,
+  SourceContractError,
   SourceSessionStorageError,
+  createInukoSessionJar,
+  parseInukoSessionValue,
   runSourceContract,
   runWithSourceAccounts,
   unappliedSearchFilters,
@@ -20,6 +26,8 @@ import {
 import { CacheService } from '../cache/cache.service';
 import { CACHE_TTL, type CacheTtlSpec } from '../cache/cache.constants';
 import { cacheKey } from '../cache/cache-keys';
+import type { Env } from '../config/env';
+import { ENV } from '../config/env.module';
 import { SourceHealthService } from '../resilience/source-health.service';
 import { SourceStatusService } from '../resilience/source-status.service';
 import {
@@ -62,6 +70,7 @@ const withoutPaidChapters = (title: RawTitle): RawTitle => {
 };
 
 const PAGE_SIZE = 30;
+const PUREMANGA_PROBE_SESSION_FILENAME = 'puremanga-probe.session';
 // Не переиспользуем старые ответы подборок без типа тайтла.
 const SELECTIONS_CACHE_VERSION = 'v7';
 
@@ -81,6 +90,7 @@ export class ParsersClientService {
     private readonly sourceStatus: SourceStatusService,
     private readonly concurrencyLimiter: ConcurrencyLimiterService,
     private readonly sourceAccess: SourceAccessService,
+    @Inject(ENV) private readonly env: Env,
   ) {}
 
   // /sources само по себе не бьёт по внешним сайтам (статические метаданные реестра),
@@ -113,11 +123,52 @@ export class ParsersClientService {
     try {
       const parser = this.parsers.get(sourceId);
       await this.concurrencyLimiter.run(sourceId, () =>
-        runWithParserContext(PARSER_CALL_CONTEXT.PROBE, () => runSourceContract(parser)),
+        runWithParserContext(PARSER_CALL_CONTEXT.PROBE, () =>
+          sourceId === SOURCE_ID.PUREMANGA
+            ? this.probePureManga(parser)
+            : runSourceContract(parser),
+        ),
       );
       return null;
     } catch (error) {
       return (error as Error).message;
+    }
+  }
+
+  private async probePureManga(parser: Parser): Promise<void> {
+    const path = join(this.env.LIBSOCIAL_TOKEN_STORE_DIR, PUREMANGA_PROBE_SESSION_FILENAME);
+    const cookie = await readFile(path, 'utf8').catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return null;
+      throw new Error(`PureManga probe: could not read ${PUREMANGA_PROBE_SESSION_FILENAME}`, {
+        cause: error,
+      });
+    });
+
+    const scope: SourceAccountScope = {};
+    if (cookie !== null) {
+      const session = parseInukoSessionValue(cookie);
+      if (!session) {
+        throw new Error(`PureManga probe: invalid cookie in ${PUREMANGA_PROBE_SESSION_FILENAME}`);
+      }
+      scope[SOURCE_AUTH_FAMILY.INUKO] = {
+        jar: await createInukoSessionJar(parser.info.domain, session),
+      };
+    }
+
+    try {
+      await runWithSourceAccounts(scope, () => runSourceContract(parser));
+    } catch (error) {
+      if (!(
+        error instanceof SourceContractError && error.cause instanceof SourceAuthRequiredError
+      )) {
+        throw error;
+      }
+
+      const message =
+        cookie === null
+          ? `PureManga probe: chapter requires login and ${PUREMANGA_PROBE_SESSION_FILENAME} is missing`
+          : 'PureManga probe: chapter requires login with the configured service session';
+      throw new SourceContractError(message, { cause: error });
     }
   }
 

@@ -67,7 +67,11 @@ export {
   type TokenStore,
 } from './core/source-accounts';
 export { parseLibSocialAuthValue } from './sources/libsocial/auth';
-export { findInukoSessionDomain } from './sources/inuko/auth';
+export {
+  createInukoSessionJar,
+  findInukoSessionDomain,
+  parseInukoSessionValue,
+} from './sources/inuko/auth';
 export type { LibSocialLoginResult, LibSocialPendingLogin } from './sources/libsocial/login';
 export { CookieJar } from 'tough-cookie';
 
