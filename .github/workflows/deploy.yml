@@ -43,6 +43,10 @@ jobs:
       DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
       DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
       DEPLOY_PORT: ${{ vars.DEPLOY_PORT || '22' }}
+      DEPLOY_JUMP_HOST: ${{ secrets.DEPLOY_JUMP_HOST }}
+      DEPLOY_JUMP_SSH_KEY: ${{ secrets.DEPLOY_JUMP_SSH_KEY }}
+      DEPLOY_JUMP_KNOWN_HOSTS: ${{ secrets.DEPLOY_JUMP_KNOWN_HOSTS }}
+      DEPLOY_JUMP_PORT: ${{ vars.DEPLOY_JUMP_PORT || '22' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -57,9 +61,28 @@ jobs:
             exit 1
           }
           [[ "$OPERATION" == stage || "$OPERATION" == update ]] || exit 1
-          [[ "$DEPLOY_PORT" =~ ^[0-9]+$ ]] || exit 1
+          for port in "$DEPLOY_PORT" "$DEPLOY_JUMP_PORT"; do
+            [[ "$port" =~ ^[1-9][0-9]{0,4}$ ]] && (( port <= 65535 )) || {
+              echo "::error::Invalid SSH port."
+              exit 1
+            }
+          done
           [[ -n "$DEPLOY_HOST" && -n "$DEPLOY_SSH_KEY" && -n "$DEPLOY_KNOWN_HOSTS" ]] || {
             echo "::error::Configure DEPLOY_HOST, DEPLOY_SSH_KEY, DEPLOY_KNOWN_HOSTS in Actions secrets."
+            exit 1
+          }
+          [[ -n "$DEPLOY_JUMP_HOST" && -n "$DEPLOY_JUMP_SSH_KEY" && -n "$DEPLOY_JUMP_KNOWN_HOSTS" ]] || {
+            echo "::error::Configure DEPLOY_JUMP_HOST, DEPLOY_JUMP_SSH_KEY, DEPLOY_JUMP_KNOWN_HOSTS in Actions secrets."
+            exit 1
+          }
+          for host in "$DEPLOY_HOST" "$DEPLOY_JUMP_HOST"; do
+            [[ "$host" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ ]] || {
+              echo "::error::Use an IPv4 address or DNS hostname without SSH options."
+              exit 1
+            }
+          done
+          [[ "$DEPLOY_HOST" != "$DEPLOY_JUMP_HOST" ]] || {
+            echo "::error::The target and jump host must be different."
             exit 1
           }
 
@@ -85,39 +108,57 @@ jobs:
           cp scripts/self-host/tanuki.sh bundle/tanuki-deploy
           tar -czf staged-release.tar.gz -C bundle .
 
-      - name: Configure pinned SSH host and temporary private key
+      - name: Configure pinned SSH hosts and temporary private keys
         shell: bash
         run: |
           set -Eeuo pipefail
           umask 077
           mkdir -p ~/.ssh
-          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/id_ed25519
-          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
-          ssh-keygen -y -f ~/.ssh/id_ed25519 >/dev/null
-          chmod 600 ~/.ssh/id_ed25519 ~/.ssh/known_hosts
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/tanuki-target.key
+          printf '%s\n' "$DEPLOY_JUMP_SSH_KEY" > ~/.ssh/tanuki-jump.key
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/tanuki-target.hosts
+          printf '%s\n' "$DEPLOY_JUMP_KNOWN_HOSTS" > ~/.ssh/tanuki-jump.hosts
+          ssh-keygen -y -f ~/.ssh/tanuki-target.key >/dev/null
+          ssh-keygen -y -f ~/.ssh/tanuki-jump.key >/dev/null
+          cat > ~/.ssh/config <<EOF
+          Host tanuki-jump
+            HostName $DEPLOY_JUMP_HOST
+            Port $DEPLOY_JUMP_PORT
+            User tanuki-deploy
+            IdentityFile ~/.ssh/tanuki-jump.key
+            UserKnownHostsFile ~/.ssh/tanuki-jump.hosts
+          Host tanuki-target
+            HostName $DEPLOY_HOST
+            Port $DEPLOY_PORT
+            User root
+            IdentityFile ~/.ssh/tanuki-target.key
+            UserKnownHostsFile ~/.ssh/tanuki-target.hosts
+            ProxyJump tanuki-jump
+          Host *
+            BatchMode yes
+            StrictHostKeyChecking yes
+            GlobalKnownHostsFile /dev/null
+            IdentitiesOnly yes
+            ForwardAgent no
+            ConnectTimeout 15
+          EOF
+          chmod 600 ~/.ssh/tanuki-*.key ~/.ssh/tanuki-*.hosts ~/.ssh/config
+
+      - name: Verify SSH connectivity through jump host
+        shell: bash
+        run: ssh tanuki-target true
 
       - name: Upload verified release bundle over SSH
         shell: bash
         run: |
           set -Eeuo pipefail
-          cat staged-release.tar.gz | ssh \
-            -i ~/.ssh/id_ed25519 \
-            -p "$DEPLOY_PORT" \
-            -o BatchMode=yes \
-            -o StrictHostKeyChecking=yes \
-            -o ConnectTimeout=15 \
-            "root@$DEPLOY_HOST" \
-            "set -eu; umask 077; mkdir -p /opt/tanuki/.releases/$VERSION; tar -xz -C /opt/tanuki/.releases/$VERSION; cd /opt/tanuki/.releases/$VERSION; sha256sum -c --ignore-missing SHA256SUMS"
+          ssh tanuki-target \
+            "set -eu; umask 077; mkdir -p /opt/tanuki/.releases/$VERSION; tar -xz -C /opt/tanuki/.releases/$VERSION; cd /opt/tanuki/.releases/$VERSION; sha256sum -c --ignore-missing SHA256SUMS" < staged-release.tar.gz
 
       - name: Update installed instance (only when explicitly selected)
         if: env.OPERATION == 'update'
         shell: bash
         run: |
           set -Eeuo pipefail
-          ssh -i ~/.ssh/id_ed25519 \
-            -p "$DEPLOY_PORT" \
-            -o BatchMode=yes \
-            -o StrictHostKeyChecking=yes \
-            -o ConnectTimeout=15 \
-            "root@$DEPLOY_HOST" \
+          ssh tanuki-target \
             "set -eu; cd /opt/tanuki; if test -f .env && test -f api.env; then install -m 700 .releases/$VERSION/tanuki-deploy ./tanuki; TANUKI_RELEASE_DIR=/opt/tanuki/.releases/$VERSION ./tanuki update $VERSION; else echo 'First installation is not configured: release staged only'; fi"
