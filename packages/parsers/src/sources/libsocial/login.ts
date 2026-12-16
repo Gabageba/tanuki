@@ -5,9 +5,9 @@ import { CookieJar, type SerializedCookieJar } from 'tough-cookie';
 import { request as undiciRequest } from 'undici';
 import { decodeBytes } from '../../core/html/dom';
 import { decompress } from '../../core/http/decompress';
-import { SourceUnavailableError } from '../../errors';
 import type { GroupleCredentials } from '../../core/parser';
 import type { LibSocialTokenState } from '../../core/source-accounts';
+import { SourceUnavailableError } from '../../errors';
 import {
   createLibSocialAuthorization,
   type LibSocialAuthorization,
@@ -173,10 +173,10 @@ const createLoginSession = (
 
   const send = async (
     method: LoginHttpRequest['method'],
-    url: string,
+    requestUrl: string,
     extra: { body?: string; referer?: string; accept?: string } = {},
   ) => {
-    url = secureLoginUrl(url);
+    const url = secureLoginUrl(requestUrl);
     const headers: Record<string, string> = {
       'user-agent': USER_AGENT,
       accept: extra.accept ?? 'text/html,application/xhtml+xml,*/*;q=0.8',
