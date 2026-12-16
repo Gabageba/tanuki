@@ -263,6 +263,7 @@ describe('вход с кодом из письма', () => {
     ]);
     const verifyPost = site.requests.find((req) => req.url.endsWith('/otp/verify'));
     expect(verifyPost?.headers.cookie).toContain('mangalib_session=s1');
+    expect(site.requests.every((req) => new URL(req.url).protocol === 'https:')).toBe(true);
   });
 
   it('возвращает null на неверный код, и тот же вход принимает верный', async () => {

@@ -7,6 +7,7 @@ import { decodeBytes } from '../../core/html/dom';
 import { decompress } from '../../core/http/decompress';
 import type { GroupleCredentials } from '../../core/parser';
 import type { LibSocialTokenState } from '../../core/source-accounts';
+import { SourceUnavailableError } from '../../errors';
 import {
   createLibSocialAuthorization,
   type LibSocialAuthorization,
@@ -162,11 +163,20 @@ const createLoginSession = (
   label: string,
   http: LoginHttp,
 ) => {
+  const secureLoginUrl = (value: string): string => {
+    const url = new URL(value);
+    if (url.protocol === 'http:' && url.hostname === 'mangalib.me') {
+      url.protocol = 'https:';
+    }
+    return url.toString();
+  };
+
   const send = async (
     method: LoginHttpRequest['method'],
-    url: string,
+    requestUrl: string,
     extra: { body?: string; referer?: string; accept?: string } = {},
   ) => {
+    const url = secureLoginUrl(requestUrl);
     const headers: Record<string, string> = {
       'user-agent': USER_AGENT,
       accept: extra.accept ?? 'text/html,application/xhtml+xml,*/*;q=0.8',
@@ -179,7 +189,9 @@ const createLoginSession = (
       headers.origin = new URL(extra.referer).origin;
     }
     if (extra.body !== undefined) headers['content-type'] = 'application/x-www-form-urlencoded';
-    const res = await http({ method, url, headers, body: extra.body });
+    const res = await http({ method, url, headers, body: extra.body }).catch(() => {
+      throw new SourceUnavailableError(`${label}: login HTTP request failed`, label);
+    });
     await Promise.all(res.setCookie.map((raw) => jar.setCookie(raw, url, { ignoreError: true })));
     return res;
   };
@@ -193,11 +205,11 @@ const createLoginSession = (
     startUrl: string,
     extra?: { body?: string; referer?: string },
   ): Promise<LoginStep> => {
-    let url = startUrl;
+    let url = secureLoginUrl(startUrl);
     let res = await send(method, url, extra);
     for (let hop = 0; hop < MAX_REDIRECTS; hop += 1) {
       if (res.status < 300 || res.status >= 400 || !res.location) return { page: res.body, url };
-      url = new URL(res.location, url).toString();
+      url = secureLoginUrl(new URL(res.location, url).toString());
       const code = authorization.readCallback(url);
       if (code) return { code };
       res = await send('GET', url);
