@@ -162,11 +162,20 @@ const createLoginSession = (
   label: string,
   http: LoginHttp,
 ) => {
+  const secureLoginUrl = (value: string): string => {
+    const url = new URL(value);
+    if (url.protocol === 'http:' && url.hostname === 'mangalib.me') {
+      url.protocol = 'https:';
+    }
+    return url.toString();
+  };
+
   const send = async (
     method: LoginHttpRequest['method'],
     url: string,
     extra: { body?: string; referer?: string; accept?: string } = {},
   ) => {
+    url = secureLoginUrl(url);
     const headers: Record<string, string> = {
       'user-agent': USER_AGENT,
       accept: extra.accept ?? 'text/html,application/xhtml+xml,*/*;q=0.8',
@@ -193,11 +202,11 @@ const createLoginSession = (
     startUrl: string,
     extra?: { body?: string; referer?: string },
   ): Promise<LoginStep> => {
-    let url = startUrl;
+    let url = secureLoginUrl(startUrl);
     let res = await send(method, url, extra);
     for (let hop = 0; hop < MAX_REDIRECTS; hop += 1) {
       if (res.status < 300 || res.status >= 400 || !res.location) return { page: res.body, url };
-      url = new URL(res.location, url).toString();
+      url = secureLoginUrl(new URL(res.location, url).toString());
       const code = authorization.readCallback(url);
       if (code) return { code };
       res = await send('GET', url);
