@@ -5,6 +5,7 @@ import { CookieJar, type SerializedCookieJar } from 'tough-cookie';
 import { request as undiciRequest } from 'undici';
 import { decodeBytes } from '../../core/html/dom';
 import { decompress } from '../../core/http/decompress';
+import { SourceUnavailableError } from '../../errors';
 import type { GroupleCredentials } from '../../core/parser';
 import type { LibSocialTokenState } from '../../core/source-accounts';
 import {
@@ -188,7 +189,9 @@ const createLoginSession = (
       headers.origin = new URL(extra.referer).origin;
     }
     if (extra.body !== undefined) headers['content-type'] = 'application/x-www-form-urlencoded';
-    const res = await http({ method, url, headers, body: extra.body });
+    const res = await http({ method, url, headers, body: extra.body }).catch(() => {
+      throw new SourceUnavailableError(`${label}: login HTTP request failed`, label);
+    });
     await Promise.all(res.setCookie.map((raw) => jar.setCookie(raw, url, { ignoreError: true })));
     return res;
   };
