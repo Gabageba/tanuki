@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { API_ERROR_CODE, SORT_ORDER, SOURCE_AUTH_FAMILY } from '@tanuki/contracts';
 import {
   CookieJar,
+  NotFoundError,
   SOURCE_ID,
   SourceAuthRequiredError,
   SourceSessionStorageError,
@@ -176,4 +177,24 @@ describe('ParsersClientService ReManga service authentication', () => {
     expect(sourceHealth.releaseProbe).toHaveBeenCalledWith(SOURCE_ID.REMANGA);
     expect(sourceHealth.recordFailure).not.toHaveBeenCalled();
   });
+});
+
+describe('ParsersClientService source health isolation', () => {
+  it.each([SOURCE_ID.REMANGA, SOURCE_ID.MANGALIB])(
+    'does not count missing titles or expired sessions against %s',
+    async (sourceId) => {
+      const { service, parser, sourceHealth } = setup();
+      parser.getDetails.mockRejectedValueOnce(new NotFoundError('Missing title', sourceId));
+      parser.getDetails.mockRejectedValueOnce(new SourceTokenExpiredError('Expired', sourceId));
+
+      await expect(service.getDetails(sourceId, 'missing')).rejects.toMatchObject({
+        code: API_ERROR_CODE.NOT_FOUND,
+      });
+      await expect(service.getDetails(sourceId, 'expired')).rejects.toMatchObject({
+        code: API_ERROR_CODE.SOURCE_TOKEN_EXPIRED,
+      });
+      expect(sourceHealth.releaseProbe).toHaveBeenCalledTimes(2);
+      expect(sourceHealth.recordFailure).not.toHaveBeenCalled();
+    },
+  );
 });
