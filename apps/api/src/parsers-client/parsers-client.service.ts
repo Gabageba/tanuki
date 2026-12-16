@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, Logger } from '@nestjs/common';
 import {
   SOURCE_AUTH_FAMILY,
   SOURCE_STATUS_REASON,
@@ -35,6 +35,7 @@ import {
   QueueOverflowError,
 } from '../resilience/concurrency-limiter.service';
 import {
+  NotFoundApiException,
   RateLimitedException,
   SourceAccountRequiredException,
   SourceAuthRequiredException,
@@ -83,6 +84,8 @@ export type CachedResult<T> = {
 
 @Injectable()
 export class ParsersClientService {
+  private readonly logger = new Logger(ParsersClientService.name);
+
   constructor(
     @Inject(PARSERS) private readonly parsers: ParsersRegistry,
     private readonly cache: CacheService,
@@ -423,6 +426,11 @@ export class ParsersClientService {
       }
       const apiError = toApiException(error, sourceId);
       const viewer = getViewer();
+      // Не логируем исходное сообщение: оно может содержать URL или данные сессии.
+      this.logger.warn(
+        `Parser ${sourceId}: ${error instanceof Error ? error.constructor.name : typeof error} ` +
+          `→ ${apiError.constructor.name}; viewer=${viewer.kind}`,
+      );
       // Без своего аккаунта (анонимная сессия семейства) перелогиниваться нечем — это обычный
       // отказ источника гостю, а не протухший аккаунт.
       if (
@@ -439,15 +447,17 @@ export class ParsersClientService {
       if (
         error instanceof SourceSessionStorageError ||
         apiError instanceof SourceAuthRequiredException ||
-        (sourceId === SOURCE_ID.REMANGA && apiError instanceof SourceTokenExpiredException)
+        apiError instanceof NotFoundApiException ||
+        apiError instanceof SourceTokenExpiredException
       ) {
-        // Доступ к отдельной главе и локальные проблемы сервисной сессии не меняют статус источника.
+        // Ошибки отдельных ресурсов и локальные проблемы сервисной сессии не меняют статус источника.
         this.sourceHealth.releaseProbe(sourceId);
         throw apiError;
       }
       // Статус источника меняет не каждая ошибка, а только та, что открыла breaker: до этого
       // момента источник просто спотыкается, а не лежит.
       if (this.sourceHealth.recordFailure(sourceId)) {
+        this.logger.warn(`Circuit breaker opened: ${sourceId} — ${apiError.constructor.name}`);
         this.sourceStatus.markDegraded(
           sourceId,
           SOURCE_STATUS_REASON.REQUEST_FAILURES,
